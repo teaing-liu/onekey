@@ -3989,9 +3989,10 @@ install_image_container() {
 done
     ;;
             19)
-                # SSH 防暴力破解检测与防护
+                # SSH 防暴力破解检测与防护 (全功能兼容保留版)
                 echo -e "${GREEN}正在处理 SSH 暴力破解检测与防护...${RESET}"
                 DETECT_CONFIG="/etc/ssh_brute_force.conf"
+                FAIL2BAN_CONFIG="/etc/fail2ban_config.conf"
 
                 # 检查并安装 rsyslog（如果缺失）
                 if ! command -v rsyslogd &> /dev/null; then
@@ -4068,6 +4069,46 @@ done
                     echo "SCAN_INTERVAL=$scan_interval" | sudo tee -a "$DETECT_CONFIG" > /dev/null
                     echo "SCAN_INTERVAL_HIGH=$scan_interval_high" | sudo tee -a "$DETECT_CONFIG" > /dev/null
                     echo -e "${GREEN}检测配置已保存至 $DETECT_CONFIG${RESET}"
+                    
+                    # === 新增：首次运行直接全自动安装并配置 Fail2Ban ===
+                    echo -e "${GREEN}正在自动安装并配置 Fail2Ban...${RESET}"
+                    if ! command -v fail2ban-client &> /dev/null; then
+                        check_system
+                        if [ "$SYSTEM" == "ubuntu" ] || [ "$SYSTEM" == "debian" ]; then
+                            sudo apt update && sudo apt install -y fail2ban
+                        elif [ "$SYSTEM" == "centos" ]; then
+                            sudo yum install -y epel-release && sudo yum install -y fail2ban
+                        elif [ "$SYSTEM" == "fedora" ]; then
+                            sudo dnf install -y fail2ban
+                        fi
+                    fi
+
+                    if command -v fail2ban-client &> /dev/null; then
+                        echo "FAIL2BAN_MAX_ATTEMPTS=$max_attempts" | sudo tee "$FAIL2BAN_CONFIG" > /dev/null
+                        echo "BAN_TIME=86400" | sudo tee -a "$FAIL2BAN_CONFIG" > /dev/null
+                        echo "FIND_TIME=600" | sudo tee -a "$FAIL2BAN_CONFIG" > /dev/null
+
+                        sudo bash -c "cat > /etc/fail2ban/jail.local <<EOF
+[DEFAULT]
+bantime = 86400
+findtime = 600
+maxretry = $max_attempts
+
+[sshd]
+enabled = true
+port = ssh
+filter = sshd
+logpath = $LOG_FILE
+maxretry = $max_attempts
+bantime = 86400
+EOF"
+                        sudo systemctl restart fail2ban
+                        sudo systemctl enable fail2ban
+                        echo -e "${GREEN}Fail2Ban 已成功安装并启动！${RESET}"
+                    else
+                        echo -e "${RED}Fail2Ban 自动安装失败，请检查网络环境。${RESET}"
+                    fi
+                    # =======================================================
                 else
                     # 读取检测配置
                     source "$DETECT_CONFIG"
@@ -4094,8 +4135,7 @@ done
                         echo "SCAN_INTERVAL_HIGH=$scan_interval_high" | sudo tee -a "$DETECT_CONFIG" > /dev/null
                         echo -e "${GREEN}检测配置已更新至 $DETECT_CONFIG${RESET}"
                     elif [ "$choice" == "3" ]; then
-                        # 子选项 3：配置 Fail2Ban 防护
-                        FAIL2BAN_CONFIG="/etc/fail2ban_config.conf"
+                        # 子选项 3：配置 Fail2Ban 防护 (保留了完整的管理菜单)
                         echo -e "${GREEN}正在处理 Fail2Ban 防护配置...${RESET}"
 
                         # 检查并安装 Fail2Ban
@@ -4247,6 +4287,7 @@ EOF"
                 fi
 
                 # 计算时间范围的开始时间戳
+                source "$DETECT_CONFIG"
                 start_timestamp=$(date -d "$DETECT_TIME minutes ago" +%s)
                 current_year=$(date +%Y)
 
@@ -4256,13 +4297,13 @@ EOF"
                 echo -e "${GREEN}可疑 IP 统计（尝试次数 >= $MAX_ATTEMPTS）："
                 echo -e "----------------------------------------${RESET}"
 
-                grep "Failed password" "$LOG_FILE" | awk -v start_ts="$start_timestamp" -v year="$current_year" '
+                grep "Failed password" "$LOG_FILE" | awk -v start_ts="$start_timestamp" -v year="$current_year" -v max_att="$MAX_ATTEMPTS" '
                 {
                     log_time = substr($0, 1, 15)
                     ip = $(NF-3)
                     # 拼接完整时间并转换为时间戳
                     log_full_time = sprintf("%s %s", year, log_time)
-                    log_timestamp = mktime(sprintf("%s %s", year, substr(log_time,1,2) " " substr(log_time,4,2) " " substr(log_time,7,8) " " substr(log_time,10,5) " " substr(log_time,16,2)))
+                    log_timestamp = mktime(sprintf("%s %s %s %s %s %s", year, substr(log_time,1,2) " " substr(log_time,4,2) " " substr(log_time,7,8) " " substr(log_time,10,5) " " substr(log_time,16,2)))
                     if (log_timestamp >= start_ts) {
                         attempts[ip]++
                         if (!last_time[ip] || log_timestamp > last_time[ip]) {
@@ -4272,7 +4313,7 @@ EOF"
                 }
                 END {
                     for (ip in attempts) {
-                        if (attempts[ip] >= 5) {
+                        if (attempts[ip] >= max_att) {
                             strftime_result = strftime("%Y-%m-%d %H:%M:%S", last_time[ip])
                             printf "IP: %-15s 尝试次数: %-5d 最近尝试时间: %s\n", ip, attempts[ip], strftime_result
                         }
