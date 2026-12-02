@@ -4288,7 +4288,8 @@ EOF"
 
                 # 计算时间范围的开始时间戳
                 source "$DETECT_CONFIG"
-                start_timestamp=$(date -d "$DETECT_TIME minutes ago" +%s)
+                # 兼容处理，防止某些系统 date 命令不支持 -d
+                start_timestamp=$(date -d "$DETECT_TIME minutes ago" +%s 2>/dev/null || date -v-"$DETECT_TIME"M +%s)
                 current_year=$(date +%Y)
 
                 # 检测并统计暴力破解尝试
@@ -4297,17 +4298,21 @@ EOF"
                 echo -e "${GREEN}可疑 IP 统计（尝试次数 >= $MAX_ATTEMPTS）："
                 echo -e "----------------------------------------${RESET}"
 
-                grep "Failed password" "$LOG_FILE" | awk -v start_ts="$start_timestamp" -v year="$current_year" -v max_att="$MAX_ATTEMPTS" '
+                # 修复版 awk：精准截取，不再报 format string 错误
+                grep "Failed password" "$LOG_FILE" 2>/dev/null | awk -v start_ts="$start_timestamp" -v year="$current_year" -v max_att="$MAX_ATTEMPTS" '
                 {
-                    log_time = substr($0, 1, 15)
+                    # 日志格式通常是：Dec  2 18:25:30 hostname sshd[123]: Failed password for root from 1.2.3.4 port ...
+                    month_day = substr($0, 1, 6)
+                    time_part = substr($0, 8, 8)
                     ip = $(NF-3)
-                    # 拼接完整时间并转换为时间戳
-                    log_full_time = sprintf("%s %s", year, log_time)
-                    log_timestamp = mktime(sprintf("%s %s %s %s %s %s", year, substr(log_time,1,2) " " substr(log_time,4,2) " " substr(log_time,7,8) " " substr(log_time,10,5) " " substr(log_time,16,2)))
-                    if (log_timestamp >= start_ts) {
+                    
+                    # 拼接成 "2026 Dec  2 18:25:30" 格式并转成时间戳
+                    log_ts = mktime(sprintf("%s %s %s", year, month_day, time_part))
+                    
+                    if (log_ts >= start_ts) {
                         attempts[ip]++
-                        if (!last_time[ip] || log_timestamp > last_time[ip]) {
-                            last_time[ip] = log_timestamp
+                        if (!last_time[ip] || log_ts > last_time[ip]) {
+                            last_time[ip] = log_ts
                         }
                     }
                 }
